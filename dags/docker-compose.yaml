@@ -1,0 +1,48 @@
+services:
+  postgres:
+    image: postgres:15
+    environment:
+      POSTGRES_USER: airflow
+      POSTGRES_PASSWORD: airflow
+      POSTGRES_DB: airflow
+    ports:
+      - "15432:5432"
+    volumes:
+      - postgres-db-volume:/var/lib/postgresql/data
+
+  airflow-webserver:
+    build: .
+    depends_on:
+      - postgres
+    environment:
+      AIRFLOW__CORE__EXECUTOR: LocalExecutor
+      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://airflow:airflow@postgres/airflow
+      AIRFLOW__CORE__LOAD_EXAMPLES: 'false'
+      AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: 'true'
+      AIRFLOW__CORE__FERNET_KEY: 'ttZFHfkLdDSdZqmxJG7oqvXb3EbHk2wZayqBO3bZyaU='
+      PYTHONPATH: /opt/airflow/dags
+    volumes:
+      - ./dags:/opt/airflow/dags
+      - ./airflow-home:/opt/airflow/airflow-home
+    ports:
+      - "18080:8080"
+    command: bash -c "airflow db migrate && (airflow users create --username admin --firstname Airflow --lastname Admin --role Admin --email admin@example.com --password admin || true) && airflow webserver"
+
+  airflow-scheduler:
+    build: .
+    depends_on:
+      - postgres
+      - airflow-webserver
+    environment:
+      AIRFLOW__CORE__EXECUTOR: LocalExecutor
+      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://airflow:airflow@postgres/airflow
+      AIRFLOW__CORE__LOAD_EXAMPLES: 'false'
+      AIRFLOW__CORE__FERNET_KEY: 'ttZFHfkLdDSdZqmxJG7oqvXb3EbHk2wZayqBO3bZyaU='
+      PYTHONPATH: /opt/airflow/dags
+    volumes:
+      - ./dags:/opt/airflow/dags
+      - ./airflow-home:/opt/airflow/airflow-home
+    command: bash -c "airflow db migrate && airflow scheduler"
+
+volumes:
+  postgres-db-volume:

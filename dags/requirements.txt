@@ -1,0 +1,6 @@
+apache-airflow==2.9.3
+confluent-kafka
+faker
+boto3
+elasticsearch
+psycopg2-binary
