@@ -1,6 +1,12 @@
 apache-airflow==2.9.3
 confluent-kafka
+fastavro
 faker
 boto3
 elasticsearch
 psycopg2-binary
+streamlit
+pyspark
+requests
+jsonschema
+pandas

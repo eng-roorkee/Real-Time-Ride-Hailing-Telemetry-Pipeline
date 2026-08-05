@@ -1,5 +1,4 @@
 import os
-import json
 import logging
 from datetime import datetime, timedelta
 
@@ -7,7 +6,8 @@ from airflow import DAG
 from airflow.providers.standard.operators.python import PythonOperator
 from confluent_kafka import Consumer, KafkaException
 from elasticsearch import Elasticsearch
-import boto3
+
+from utils import deserialize_event, load_avro_schema, resolve_kafka_config
 
 logger = logging.getLogger(__name__)
 TOPIC_NAME = os.getenv('KAFKA_TOPIC', 'ride_hailing_telemetry')
@@ -15,33 +15,17 @@ ES_INDEX = os.getenv('ES_INDEX', 'ride_hailing_telemetry')
 DLQ_INDEX = os.getenv('ES_DLQ_INDEX', 'ride_hailing_telemetry_dlq')
 
 
-def get_secret(secret_name, region_name='us-east-1'):
-    """Retrieve secret from AWS Secrets Manager"""
-    session = boto3.session.Session()
-    client = session.client(service_name='secretsmanager', region_name=region_name)
-    try:
-        response = client.get_secret_value(SecretId=secret_name)
-        return json.loads(response['SecretString'])
-    except Exception as e:
-        logger.error(f"Error retrieving secret {secret_name}: {e}")
-        raise
-
-
-def parse_ride_event(event_payload):
-    try:
-        event = json.loads(event_payload)
-    except json.JSONDecodeError as exc:
-        logger.warning(f"Malformed JSON payload: {exc}")
-        return None, str(exc)
+def validate_ride_event(event):
+    if not event:
+        return None, 'empty event'
 
     if 'event_id' not in event or 'timestamp' not in event:
         logger.warning('Ride event missing required fields event_id or timestamp')
         return None, 'missing required fields'
 
     try:
-        parsed_timestamp = datetime.fromisoformat(event['timestamp'].replace('Z', '+00:00'))
-        event['@timestamp'] = parsed_timestamp.isoformat()
-    except ValueError as exc:
+        event['@timestamp'] = datetime.fromisoformat(event['timestamp'].replace('Z', '+00:00')).isoformat()
+    except Exception as exc:
         logger.warning(f"Invalid timestamp format for event {event.get('event_id')}: {exc}")
         return None, 'invalid timestamp'
 
@@ -50,28 +34,16 @@ def parse_ride_event(event_payload):
 
 
 def consume_and_index_logs(**context):
-    secrets = get_secret(os.getenv('AWS_SECRET_NAME', 'mic_secrets_v1'))
-    consumer_config = {
-        'bootstrap.servers': (
-            secrets.get('KAFKA_BOOTSTRAP_SERVERS')
-            or secrets.get('KAFKA_BOOTSTRAP_SERVER')
-            or secrets.get('bootstrap.servers')
-        ),
-        'group.id': 'ride_hailing_indexer',
-        'auto.offset.reset': 'latest',
-        'security.protocol': 'SASL_SSL',
-        'sasl.mechanisms': 'PLAIN',
-        'sasl.username': secrets.get('KAFKA_SALS_USERNAME') or secrets.get('KAFKA_SASL_USERNAME') or secrets.get('sasl.username'),
-        'sasl.password': secrets.get('KAFKA_SALS_PASSWORD') or secrets.get('KAFKA_SASL_PASSWORD') or secrets.get('sasl.password'),
-    }
+    schema = load_avro_schema()
+    consumer_config = resolve_kafka_config()
+    consumer_config.setdefault('group.id', 'ride_hailing_indexer')
+    consumer_config.setdefault('auto.offset.reset', 'latest')
 
-    es_config = {
-        'hosts': [secrets['ELASTICSEARCH_URL']],
-        'api_key': secrets['ELASTICSEARCH_API_KEY'],
-    }
-
+    es = Elasticsearch(
+        hosts=[os.getenv('ELASTICSEARCH_URL', 'http://elasticsearch:9200')],
+        api_key=os.getenv('ELASTICSEARCH_API_KEY'),
+    )
     consumer = Consumer(consumer_config)
-    es = Elasticsearch(**es_config)
     consumer.subscribe([TOPIC_NAME])
 
     try:
@@ -97,12 +69,22 @@ def consume_and_index_logs(**context):
                     break
                 raise KafkaException(msg.error())
 
-            raw_payload = msg.value().decode('utf-8')
-            event, error = parse_ride_event(raw_payload)
+            raw_payload = msg.value()
+            try:
+                event = deserialize_event(raw_payload, schema)
+            except Exception as exc:
+                dlq_doc = {
+                    'raw_payload': raw_payload.decode('latin-1', errors='replace') if raw_payload else None,
+                    'error': str(exc),
+                    'received_at': datetime.utcnow().isoformat() + 'Z',
+                }
+                batch.append({'_op_type': 'index', '_index': DLQ_INDEX, '_source': dlq_doc})
+                continue
 
+            event, error = validate_ride_event(event)
             if error:
                 dlq_doc = {
-                    'raw_payload': raw_payload,
+                    'raw_payload': raw_payload.decode('latin-1', errors='replace'),
                     'error': error,
                     'received_at': datetime.utcnow().isoformat() + 'Z',
                 }

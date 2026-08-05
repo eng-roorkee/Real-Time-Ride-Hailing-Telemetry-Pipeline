@@ -1,0 +1,155 @@
+services:
+  zookeeper:
+    image: confluentinc/cp-zookeeper:7.9.8
+    environment:
+      ZOOKEEPER_CLIENT_PORT: 2181
+      ZOOKEEPER_TICK_TIME: 2000
+    ports:
+      - '2181:2181'
+
+  kafka:
+    image: confluentinc/cp-kafka:7.9.8
+    depends_on:
+      - zookeeper
+    environment:
+      KAFKA_BROKER_ID: 1
+      KAFKA_ZOOKEEPER_CONNECT: 'zookeeper:2181'
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092,PLAINTEXT_HOST://localhost:29092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,PLAINTEXT_HOST:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+    ports:
+      - '9092:9092'
+      - '29092:29092'
+
+  schema-registry:
+    image: confluentinc/cp-schema-registry:7.9.8
+    depends_on:
+      - zookeeper
+      - kafka
+    environment:
+      SCHEMA_REGISTRY_HOST_NAME: schema-registry
+      SCHEMA_REGISTRY_KAFKASTORE_BOOTSTRAP_SERVERS: 'PLAINTEXT://kafka:9092'
+      SCHEMA_REGISTRY_LISTENERS: 'http://0.0.0.0:8081'
+    ports:
+      - '8081:8081'
+
+  elasticsearch:
+    image: docker.elastic.co/elasticsearch/elasticsearch:8.11.0
+    environment:
+      - discovery.type=single-node
+      - xpack.security.enabled=false
+      - http.host=0.0.0.0
+      - cluster.name=ride_hailing_cluster
+    ulimits:
+      memlock:
+        soft: -1
+        hard: -1
+    mem_limit: 1g
+    ports:
+      - '9200:9200'
+
+  postgres:
+    image: postgres:15
+    environment:
+      POSTGRES_USER: airflow
+      POSTGRES_PASSWORD: airflow
+      POSTGRES_DB: airflow
+    ports:
+      - '15432:5432'
+    volumes:
+      - postgres-db-volume:/var/lib/postgresql/data
+
+  streamlit:
+    image: python:3.12-slim
+    working_dir: /app
+    volumes:
+      - ./:/app
+    command: bash -c 'pip install --no-cache-dir -r dags/requirements.txt && streamlit run streamlit_app.py --server.port 8501 --server.address 0.0.0.0'
+    environment:
+      ELASTICSEARCH_URL: 'http://elasticsearch:9200'
+      ES_INDEX: 'ride_hailing_telemetry'
+      ES_DLQ_INDEX: 'ride_hailing_telemetry_dlq'
+      SHOW_PG_KPIS: 'true'
+      POSTGRES_URL: 'postgresql://airflow:airflow@postgres:5432/airflow'
+    ports:
+      - '8501:8501'
+
+  spark:
+    build:
+      context: spark
+      dockerfile: Dockerfile
+    depends_on:
+      - kafka
+      - postgres
+      - elasticsearch
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: 'kafka:9092'
+      KAFKA_TOPIC: 'ride_hailing_telemetry'
+      POSTGRES_URL: 'jdbc:postgresql://postgres:5432/airflow'
+      POSTGRES_USER: 'airflow'
+      POSTGRES_PASSWORD: 'airflow'
+      POSTGRES_HOST: 'postgres'
+      POSTGRES_PORT: '5432'
+      POSTGRES_DB: 'airflow'
+    command: bash -c 'python /app/spark/ride_hailing_enrichment.py'
+
+  kpi-writer:
+    image: python:3.12-slim
+    working_dir: /app
+    volumes:
+      - ./:/app
+    depends_on:
+      - elasticsearch
+      - postgres
+    command: bash -c 'pip install --no-cache-dir -r dags/requirements.txt && while true; do python scripts/write_kpis_to_postgres.py; sleep 60; done'
+    environment:
+      ELASTICSEARCH_URL: 'http://elasticsearch:9200'
+      ES_INDEX: 'ride_hailing_telemetry'
+      POSTGRES_HOST: 'postgres'
+      POSTGRES_PORT: '5432'
+      POSTGRES_DB: 'airflow'
+      POSTGRES_USER: 'airflow'
+      POSTGRES_PASSWORD: 'airflow'
+
+  airflow-webserver:
+    build:
+      context: dags
+      dockerfile: Dockerfile
+    depends_on:
+      - postgres
+      - kafka
+      - elasticsearch
+    environment:
+      AIRFLOW__CORE__EXECUTOR: LocalExecutor
+      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://airflow:airflow@postgres/airflow
+      AIRFLOW__CORE__LOAD_EXAMPLES: 'false'
+      AIRFLOW__CORE__FERNET_KEY: 'ttZFHfkLdDSdZqmxJG7oqvXb3EbHk2wZayqBO3bZyaU='
+      PYTHONPATH: /opt/airflow/dags
+    volumes:
+      - ./dags:/opt/airflow/dags
+      - ./dags/airflow-home:/opt/airflow/airflow-home
+    ports:
+      - '18080:8080'
+    command: bash -c 'airflow db migrate && (airflow users create --username admin --firstname Airflow --lastname Admin --role Admin --email admin@example.com --password admin || true) && airflow webserver'
+
+  airflow-scheduler:
+    build:
+      context: dags
+      dockerfile: Dockerfile
+    depends_on:
+      - postgres
+      - airflow-webserver
+    environment:
+      AIRFLOW__CORE__EXECUTOR: LocalExecutor
+      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://airflow:airflow@postgres/airflow
+      AIRFLOW__CORE__LOAD_EXAMPLES: 'false'
+      AIRFLOW__CORE__FERNET_KEY: 'ttZFHfkLdDSdZqmxJG7oqvXb3EbHk2wZayqBO3bZyaU='
+      PYTHONPATH: /opt/airflow/dags
+    volumes:
+      - ./dags:/opt/airflow/dags
+      - ./dags/airflow-home:/opt/airflow/airflow-home
+    command: bash -c 'airflow db migrate && airflow scheduler'
+
+volumes:
+  postgres-db-volume:

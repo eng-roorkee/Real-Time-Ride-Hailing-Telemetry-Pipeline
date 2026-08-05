@@ -1,6 +1,6 @@
 # Real-Time Ride-Hailing Telemetry Pipeline
 
-This project is a hiring-ready data engineering. It simulates a ride-hailing platform and streams telemetry events into Kafka, then consumes and indexes them into Elasticsearch.
+This project of data engineering. It simulates a ride-hailing platform and streams telemetry events into Kafka, then consumes and indexes them into Elasticsearch.
 
 ## Project Overview
 
@@ -106,14 +106,33 @@ Use this pipeline to demonstrate:
 
 ## Next Enhancements
 
-Potential next steps for the portfolio:
+This repository now includes a complete real-time architecture for ride-hailing telemetry.
 
-- add a Streamlit dashboard for live vehicle density and surge metrics
-- integrate Apache Spark Streaming or Flink for enrichment and windowed aggregates
-- use Confluent Schema Registry / Avro schema enforcement
-- add a PostgreSQL serving layer for KPI storage
-- containerize Kafka and Elasticsearch with Docker Compose
+Implemented features:
+
+- Streamlit dashboard at `streamlit_app.py` for live vehicle density, surge metrics, and PostgreSQL KPI serving
+- Apache Spark Streaming enrichment via `spark/ride_hailing_enrichment.py`
+- Avro schema enforcement using `schemas/ride_hailing_event.avsc` and fastavro serialization
+- Confluent Schema Registry support with `schemas/register_schema.py`
+- PostgreSQL KPI serving layer via `scripts/write_kpis_to_postgres.py`
+- Docker Compose stack in `docker-compose.yml` for Kafka, Schema Registry, Elasticsearch, PostgreSQL, Streamlit, Airflow, Spark, and KPI writer
+
+### How to run the full stack
+
+From the repository root:
+
+```bash
+docker-compose up --build
+```
+
+### New files
+
+- `docker-compose.yml`
+- `streamlit_app.py`
+- `spark/ride_hailing_enrichment.py`
+- `spark/Dockerfile`
+- `schemas/ride_hailing_event.avsc`
+- `schemas/register_schema.py`
+- `scripts/write_kpis_to_postgres.py`
 
 ---
-
-Built for a hiring-ready portfolio around real-time ride-hailing analytics.
