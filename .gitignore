@@ -1,0 +1,21 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+
+# Secrets and local configuration
+.env
+.env.*
+!.env.example
+
+# Local Airflow state (database, generated passwords, config) from running Airflow locally
+dags/airflow-home/
+airflow.db*
+simple_auth_manager_passwords.json.generated
+logs/
+
+# OS / editor
+.DS_Store
+.vscode/
